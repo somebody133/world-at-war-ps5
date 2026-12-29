@@ -1,0 +1,162 @@
+diff --git a/XenonAnalyse/main.cpp b/XenonAnalyse/main.cpp
+index 7790ebb..b1c5ee1 100644
+--- a/XenonAnalyse/main.cpp
++++ b/XenonAnalyse/main.cpp
+@@ -235,15 +235,9 @@ static void println(fmt::format_string<Args...> fmt, Args&&... args)
+     out += '\n';
+ };
+ 
+-int main(int argc, char** argv)
++std::string AnalyseSwitchTables(const std::vector<uint8_t>& file)
+ {
+-    if (argc < 3)
+-    {
+-        printf("Usage: XenonAnalyse [input XEX file path] [output jump table TOML file path]");
+-        return EXIT_SUCCESS;
+-    }
+-
+-    const auto file = LoadFile(argv[1]);
++    out.clear();
+     auto image = Image::ParseImage(file.data(), file.size());
+ 
+     auto printTable = [&](const SwitchTable& table)
+@@ -382,8 +376,22 @@ int main(int argc, char** argv)
+     scanPattern(wordOffsetSwitch, std::size(wordOffsetSwitch), SWITCH_SHORTOFFSET);
+     scanPattern(wordOffsetSwitchShiftFirst, std::size(wordOffsetSwitchShiftFirst), SWITCH_SHORTOFFSET);
+ 
++    return std::move(out);
++}
++
++#ifndef XENON_ANALYSE_LIBRARY
++int main(int argc, char** argv)
++{
++    if (argc < 3)
++    {
++        printf("Usage: XenonAnalyse [input XEX file path] [output jump table TOML file path]");
++        return EXIT_SUCCESS;
++    }
++
++    const std::string tables = AnalyseSwitchTables(LoadFile(argv[1]));
+     std::ofstream f(argv[2]);
+-    f.write(out.data(), out.size());
++    f.write(tables.data(), tables.size());
+ 
+     return EXIT_SUCCESS;
+ }
++#endif
+diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
+index 3351171..ba4ceca 100644
+--- a/XenonRecomp/recompiler.cpp
++++ b/XenonRecomp/recompiler.cpp
+@@ -15,8 +15,8 @@ bool Recompiler::LoadConfig(const std::string_view& configFilePath)
+ {
+     config.Load(configFilePath);
+ 
+-    std::vector<uint8_t> file;
+-    if (!config.patchedFilePath.empty())
++    std::vector<uint8_t> file = std::move(inputFile);
++    if (file.empty() && !config.patchedFilePath.empty())
+         file = LoadFile((config.directoryPath + config.patchedFilePath).c_str());
+ 
+     if (file.empty())
+@@ -2983,6 +2983,13 @@ void Recompiler::SaveCurrentOutData(const std::string_view& name)
+             ++cppFileIndex;
+         }
+ 
++        if (sink)
++        {
++            sink(name.empty() ? cppName : std::string(name), std::move(out));
++            out.clear();
++            return;
++        }
++
+         bool shouldWrite = true;
+ 
+         // Check if an identical file already exists first to not trigger recompilation
+diff --git a/XenonRecomp/recompiler.h b/XenonRecomp/recompiler.h
+index e505e26..8fc63a9 100644
+--- a/XenonRecomp/recompiler.h
++++ b/XenonRecomp/recompiler.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "pch.h"
++#include <functional>
+ #include "recompiler_config.h"
+ 
+ struct RecompilerLocalVariables
+@@ -43,6 +44,11 @@ struct Recompiler
+     // written in the context by every function, whatever keeps its carry.
+     bool summaryOverflowInContext = false;
+ 
++    // Set, every file made is handed over by name instead of written, and the
++    // executable comes from inputFile instead of the configuration's path.
++    std::function<void(const std::string& name, std::string&& text)> sink;
++    std::vector<uint8_t> inputFile;
++
+     bool LoadConfig(const std::string_view& configFilePath);
+ 
+     template<class... Args>
+diff --git a/XenonRecomp/recompiler_config.cpp b/XenonRecomp/recompiler_config.cpp
+index 81330a4..5fb1b42 100644
+--- a/XenonRecomp/recompiler_config.cpp
++++ b/XenonRecomp/recompiler_config.cpp
+@@ -69,9 +69,10 @@ void RecompilerConfig::Load(const std::string_view& configFilePath)
+             }
+         }
+ 
+-        if (!switchTableFilePath.empty())
++        if (!switchTableText.empty() || !switchTableFilePath.empty())
+         {
+-            toml::table switchToml = toml::parse_file(directoryPath + switchTableFilePath)
++            toml::table switchToml = (!switchTableText.empty() ? toml::parse(switchTableText)
++                                                               : toml::parse_file(directoryPath + switchTableFilePath))
+ #if !TOML_EXCEPTIONS
+                 .table()
+ #endif
+diff --git a/XenonRecomp/recompiler_config.h b/XenonRecomp/recompiler_config.h
+index 534e503..7645130 100644
+--- a/XenonRecomp/recompiler_config.h
++++ b/XenonRecomp/recompiler_config.h
+@@ -25,6 +25,8 @@ struct RecompilerMidAsmHook
+ struct RecompilerConfig
+ {
+     std::string directoryPath;
++    // The switch tables themselves, read in place of switchTableFilePath when set.
++    std::string switchTableText;
+     std::string filePath;
+     std::string patchFilePath;
+     std::string patchedFilePath;
+diff --git a/XenonUtils/xex.cpp b/XenonUtils/xex.cpp
+index 4e79042..c465b22 100644
+--- a/XenonUtils/xex.cpp
++++ b/XenonUtils/xex.cpp
+@@ -124,7 +124,7 @@ std::unordered_map<size_t, const char*> XboxKernelExports =
+     #include "xbox/xboxkrnl_table.inc"
+ };
+ 
+-Image Xex2LoadImage(const uint8_t* data, size_t dataSize)
++Image Xex2LoadImage(const uint8_t* data, size_t dataSize, bool withImports)
+ {
+     auto* header = reinterpret_cast<const Xex2Header*>(data);
+     auto* security = reinterpret_cast<const Xex2SecurityInfo*>(data + header->securityOffset);
+@@ -294,7 +294,7 @@ Image Xex2LoadImage(const uint8_t* data, size_t dataSize)
+     }
+ 
+     auto* imports = reinterpret_cast<const Xex2ImportHeader*>(getOptHeaderPtr(data, XEX_HEADER_IMPORT_LIBRARIES));
+-    if (imports != nullptr)
++    if (withImports && imports != nullptr)
+     {
+         std::vector<std::string_view> stringTable;
+         auto* pStrTable = reinterpret_cast<const char*>(imports + 1);
+diff --git a/XenonUtils/xex.h b/XenonUtils/xex.h
+index 363efff..91d9621 100644
+--- a/XenonUtils/xex.h
++++ b/XenonUtils/xex.h
+@@ -264,4 +264,5 @@ inline const void* getOptHeaderPtr(const uint8_t* moduleBytes, uint32_t headerKe
+ }
+ 
+ struct Image;
+-Image Xex2LoadImage(const uint8_t* data, size_t dataSize);
++// withImports false leaves the import table as the file has it.
++Image Xex2LoadImage(const uint8_t* data, size_t dataSize, bool withImports = true);

@@ -1,0 +1,25 @@
+# Nothing of the game, ever: disc images, its files, the code made from it.
+*.iso
+*.xex
+*.xexp
+*.pe
+*.ff
+*.ffm
+*.pak
+*.bik
+/game/
+/ppc_*/
+*_switch_tables.toml
+# The player's own Lossless Scaling.
+Lossless.dll
+# What builds and runs leave.
+/build*/
+/obj*/
+/out/
+/saves/
+waw-settings.txt
+waw-log*.txt
+waw-fps.txt
+.env
+__pycache__/
+*.pyc

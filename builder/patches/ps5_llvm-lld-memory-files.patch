@@ -1,0 +1,247 @@
+diff -ru a/lld/Common/Filesystem.cpp b/lld/Common/Filesystem.cpp
+--- a/lld/Common/Filesystem.cpp
++++ b/lld/Common/Filesystem.cpp
+@@ -11,7 +11,9 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "lld/Common/Filesystem.h"
++#include "lld/Common/Driver.h"
+ #include "lld/Common/ErrorHandler.h"
++#include "llvm/ADT/StringMap.h"
+ #include "llvm/Config/llvm-config.h"
+ #include "llvm/Support/FileOutputBuffer.h"
+ #include "llvm/Support/FileSystem.h"
+@@ -21,6 +23,9 @@
+ #if LLVM_ON_UNIX
+ #include <unistd.h>
+ #endif
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
+ #include <thread>
+ 
+ using namespace llvm;
+@@ -124,7 +129,7 @@
+ // if the given file is writable.
+ std::error_code lld::tryCreateFile(StringRef path) {
+   llvm::TimeTraceScope timeScope("Try create output file");
+-  if (path.empty())
++  if (path.empty() || isMemoryOutput(path))
+     return std::error_code();
+   if (path == "-")
+     return std::error_code();
+@@ -155,3 +160,108 @@
+     return fs;
+   return openFile(file);
+ }
++
++// In-memory files (lld/Common/Driver.h).
++namespace {
++struct MemoryFiles {
++  std::mutex lock;
++  llvm::StringMap<StringRef> inputs;
++  llvm::StringMap<std::pair<char *, size_t>> outputs; // {nullptr, 0} until written
++};
++MemoryFiles &memoryFiles() {
++  static MemoryFiles files;
++  return files;
++}
++} // namespace
++
++void lld::addMemoryInput(StringRef path, StringRef data) {
++  std::lock_guard<std::mutex> g(memoryFiles().lock);
++  memoryFiles().inputs[path] = data;
++}
++
++void lld::addMemoryOutput(StringRef path) {
++  std::lock_guard<std::mutex> g(memoryFiles().lock);
++  memoryFiles().outputs.try_emplace(path, nullptr, 0);
++}
++
++bool lld::memoryInput(StringRef path, StringRef &data) {
++  std::lock_guard<std::mutex> g(memoryFiles().lock);
++  auto it = memoryFiles().inputs.find(path);
++  if (it == memoryFiles().inputs.end())
++    return false;
++  data = it->second;
++  return true;
++}
++
++bool lld::isMemoryOutput(StringRef path) {
++  std::lock_guard<std::mutex> g(memoryFiles().lock);
++  return memoryFiles().outputs.count(path);
++}
++
++static void keepMemoryOutput(StringRef path, char *data, size_t size) {
++  std::lock_guard<std::mutex> g(memoryFiles().lock);
++  auto &slot = memoryFiles().outputs[path];
++  free(slot.first);
++  slot = {data, size};
++}
++
++namespace {
++// The output of a link into memory: malloc'd and zeroed (lld leaves the gaps
++// between sections unwritten, as in a new file), handed to the registry by
++// commit() without a copy.
++class MemoryOutputBuffer final : public FileOutputBuffer {
++public:
++  MemoryOutputBuffer(StringRef path, char *data, size_t size)
++      : FileOutputBuffer(path), data(data), size(size) {}
++  ~MemoryOutputBuffer() override { free(data); }
++  uint8_t *getBufferStart() const override {
++    return reinterpret_cast<uint8_t *>(data);
++  }
++  uint8_t *getBufferEnd() const override {
++    return reinterpret_cast<uint8_t *>(data) + size;
++  }
++  size_t getBufferSize() const override { return size; }
++  Error commit() override {
++    keepMemoryOutput(getPath(), data, size);
++    data = nullptr;
++    return Error::success();
++  }
++
++private:
++  char *data;
++  size_t size;
++};
++} // namespace
++
++// memset through a volatile pointer: the compiler would fold malloc + memset
++// into calloc, and a PS5 title's calloc can return recycled memory that is not
++// zero (mkw-pit-stop ps5link/zalloc.h).
++static void *(*volatile zeroBytes)(void *, int, size_t) = memset;
++
++Expected<std::unique_ptr<FileOutputBuffer>>
++lld::createMemoryOutput(StringRef path, size_t size) {
++  char *data = static_cast<char *>(malloc(size ? size : 1));
++  if (!data)
++    return errorCodeToError(std::make_error_code(std::errc::not_enough_memory));
++  zeroBytes(data, 0, size);
++  return std::make_unique<MemoryOutputBuffer>(path, data, size);
++}
++
++bool lld::takeMemoryOutput(StringRef path, char **data, size_t *size) {
++  std::lock_guard<std::mutex> g(memoryFiles().lock);
++  auto it = memoryFiles().outputs.find(path);
++  if (it == memoryFiles().outputs.end() || !it->second.first)
++    return false;
++  *data = it->second.first;
++  *size = it->second.second;
++  memoryFiles().outputs.erase(it);
++  return true;
++}
++
++void lld::clearMemoryFiles() {
++  std::lock_guard<std::mutex> g(memoryFiles().lock);
++  for (auto &e : memoryFiles().outputs)
++    free(e.second.first);
++  memoryFiles().outputs.clear();
++  memoryFiles().inputs.clear();
++}
+diff -ru a/lld/ELF/InputFiles.cpp b/lld/ELF/InputFiles.cpp
+--- a/lld/ELF/InputFiles.cpp
++++ b/lld/ELF/InputFiles.cpp
+@@ -17,6 +17,7 @@
+ #include "SyntheticSections.h"
+ #include "Target.h"
+ #include "lld/Common/DWARF.h"
++#include "lld/Common/Driver.h"
+ #include "llvm/ADT/CachedHashString.h"
+ #include "llvm/ADT/STLExtras.h"
+ #include "llvm/LTO/LTO.h"
+@@ -250,6 +251,14 @@
+   Log(ctx) << path;
+   ctx.arg.dependencyFiles.insert(llvm::CachedHashString(path));
+ 
++  StringRef data;
++  if (memoryInput(path, data)) {
++    MemoryBufferRef mbref(data, ctx.saver.save(path));
++    if (ctx.tar)
++      ctx.tar->append(relativeToRoot(path), mbref.getBuffer());
++    return mbref;
++  }
++
+   auto mbOrErr = MemoryBuffer::getFile(path, /*IsText=*/false,
+                                        /*RequiresNullTerminator=*/false);
+   if (auto ec = mbOrErr.getError()) {
+diff -ru a/lld/ELF/Writer.cpp b/lld/ELF/Writer.cpp
+--- a/lld/ELF/Writer.cpp
++++ b/lld/ELF/Writer.cpp
+@@ -23,6 +23,7 @@
+ #include "Target.h"
+ #include "lld/Common/Arrays.h"
+ #include "lld/Common/CommonLinkerContext.h"
++#include "lld/Common/Driver.h"
+ #include "lld/Common/Filesystem.h"
+ #include "lld/Common/Strings.h"
+ #include "llvm/ADT/STLExtras.h"
+@@ -2926,14 +2927,21 @@
+     return;
+   }
+ 
+-  unlinkAsync(ctx.arg.outputFile);
++  if (!isMemoryOutput(ctx.arg.outputFile))
++    unlinkAsync(ctx.arg.outputFile);
+   unsigned flags = 0;
+   if (!ctx.arg.relocatable)
+     flags |= FileOutputBuffer::F_executable;
+   if (ctx.arg.mmapOutputFile)
+     flags |= FileOutputBuffer::F_mmap;
++  // An in-memory output is a malloc'd buffer that commit() hands to the
++  // registry: no folder on disk, and not FileOutputBuffer's own in-memory
++  // buffer, which is an anonymous mmap (a PS5 title has far less of that than
++  // heap: ~325 MB failed there with ENOMEM, mkw-pit-stop issue #69).
+   Expected<std::unique_ptr<FileOutputBuffer>> bufferOrErr =
+-      FileOutputBuffer::create(ctx.arg.outputFile, fileSize, flags);
++      isMemoryOutput(ctx.arg.outputFile)
++          ? createMemoryOutput(ctx.arg.outputFile, fileSize)
++          : FileOutputBuffer::create(ctx.arg.outputFile, fileSize, flags);
+ 
+   if (!bufferOrErr) {
+     ErrAlways(ctx) << "failed to open " << ctx.arg.outputFile << ": "
+diff -ru a/lld/include/lld/Common/Driver.h b/lld/include/lld/Common/Driver.h
+--- a/lld/include/lld/Common/Driver.h
++++ b/lld/include/lld/Common/Driver.h
+@@ -41,6 +41,19 @@
+ // and re-entry would not be possible anymore. Use exitLld() in that case to
+ // properly exit your application and avoid intermittent crashes on exit caused
+ // by cleanup.
++// In-memory files, for a link inside a process that cannot write its disk fast (a PS5 title writes at about
++// 1.5 MiB/s): an input named here is read from `data`, which must outlive the link, and an output named here is
++// kept in memory instead of written. Thread-safe; names are matched exactly as the arguments give them.
++void addMemoryInput(llvm::StringRef path, llvm::StringRef data);
++void addMemoryOutput(llvm::StringRef path);
++// Hands over the kept output (malloc'd, the caller frees it); false if the link did not write it.
++bool takeMemoryOutput(llvm::StringRef path, char **data, size_t *size);
++void clearMemoryFiles();
++// For the linker: the data of an in-memory input and whether a path is an in-memory output (whose buffer is
++// lld/Common/Filesystem.h's createMemoryOutput).
++bool memoryInput(llvm::StringRef path, llvm::StringRef &data);
++bool isMemoryOutput(llvm::StringRef path);
++
+ Result lldMain(llvm::ArrayRef<const char *> args, llvm::raw_ostream &stdoutOS,
+                llvm::raw_ostream &stderrOS, llvm::ArrayRef<DriverDef> drivers);
+ } // namespace lld
+diff -ru a/lld/include/lld/Common/Filesystem.h b/lld/include/lld/Common/Filesystem.h
+--- a/lld/include/lld/Common/Filesystem.h
++++ b/lld/include/lld/Common/Filesystem.h
+@@ -10,6 +10,7 @@
+ #define LLD_FILESYSTEM_H
+ 
+ #include "lld/Common/LLVM.h"
++#include "llvm/Support/FileOutputBuffer.h"
+ #include "llvm/Support/raw_ostream.h"
+ #include <memory>
+ #include <system_error>
+@@ -19,6 +20,10 @@
+ std::error_code tryCreateFile(StringRef path);
+ std::unique_ptr<llvm::raw_fd_ostream> openFile(StringRef file);
+ std::unique_ptr<llvm::raw_fd_ostream> openLTOOutputFile(StringRef file);
++// The buffer of an in-memory output (lld/Common/Driver.h): heap memory, kept
++// by commit() for takeMemoryOutput.
++llvm::Expected<std::unique_ptr<llvm::FileOutputBuffer>>
++createMemoryOutput(StringRef path, size_t size);
+ } // namespace lld
+ 
+ #endif

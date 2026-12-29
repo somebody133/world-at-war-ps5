@@ -1,0 +1,25 @@
+World at War for PS5 1.0. A title built with this holds its owner's copy of the
+game: never share a built title.
+
+The port's own code is GPL-3.0-or-later as a whole. Its source, with the exact
+build steps (docs/build.md), goes with every copy: World at War for PS5's source
+tree, kit v39. Parts of it:
+  waw-recomp by Yassin Soliman and contributors, commit 5e45833 (GPL-3.0-only),
+    github.com/yassinsolim/waw-recomp, changed for the PS5 (NOTICE.txt)
+  RADV and Mesa's Vulkan runtime, PS5_Mesa 1ba9874 (MIT and the licences in mesa/)
+  PS5_Vulkan 7f492b4 and PS5_PayloadSDK 88d6e41 (GPL-3.0-or-later)
+  libc++, libc++abi, libunwind and compiler-rt (Apache-2.0 with LLVM exception)
+  Opus 1.5.2, voice chat's codec (BSD, Opus-BSD.txt)
+  PS5_RetroArch, how the microphone and the controller's speaker are opened (GPL-3.0-or-later)
+  Frame generation from PS5SX2 6c3a620 by Swordpdf (GPL-3.0-or-later): AMD's is
+    FSR3's, AMD FidelityFX SDK 2.3.0 (MIT, AMD-FidelityFX.txt), first made for
+    RPCS3-PS5; Lossless Scaling's chain is from the Eden emulator and lsfg-vk
+    by PancakeTAS
+  Longshot Oberon 6214de8 by rimidalv333, its shader translator (GPL-3.0)
+    Lossless Scaling is not included. Its shaders are read from the player's
+    own Lossless.dll: never share that file.
+  FFmpeg's XMA decoder (LGPL-2.1-or-later), has207's branch with Xenia's (BSD)
+  XenonRecomp's header (MIT, XenonRecomp-MIT.txt), SIMDe (MIT, SIMDe-MIT.txt)
+  libmspack's LZX decoder by Stuart Caie (LGPL-2.1, libmspack-LGPL-2.1.txt)
+  The Barlow fonts (OFL, Barlow-OFL.txt)
+Not affiliated with Activision, Microsoft or Sony Interactive Entertainment.

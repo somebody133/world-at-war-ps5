@@ -1,0 +1,42 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+// Lays the title's 2D over a made frame (frame_maker.cpp). `made` was made
+// from the pictures before the 2D was drawn; `bare` is the later of those and
+// `whole` the same frame finished. What the 2D changed a lot, a word or a
+// gauge, is taken from the finished frame as it stands, with a few pixels
+// around it. What it changed little, a film grain or a faint shade over the
+// whole screen, is added to the made frame, which goes on moving under it.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba8) uniform image2D made;
+layout(set = 0, binding = 1) uniform texture2D bare;
+layout(set = 0, binding = 2) uniform texture2D whole;
+
+ivec2 size;
+
+vec3 Laid(ivec2 at)
+{
+    at = clamp(at, ivec2(0), size - 1);
+    return texelFetch(whole, at, 0).rgb - texelFetch(bare, at, 0).rgb;
+}
+
+float Most(vec3 v)
+{
+    v = abs(v);
+    return max(v.r, max(v.g, v.b));
+}
+
+void main()
+{
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    size = imageSize(made);
+    if (any(greaterThanEqual(at, size))) return;
+    const vec3 laid = Laid(at);
+    // Two pixels of a 1080-line picture.
+    const int by = max(1, size.y / 540);
+    float most = Most(laid);
+    most = max(most, max(Most(Laid(at + ivec2(by, 0))), Most(Laid(at - ivec2(by, 0)))));
+    most = max(most, max(Most(Laid(at + ivec2(0, by))), Most(Laid(at - ivec2(0, by)))));
+    const float held = smoothstep(8.0 / 255.0, 32.0 / 255.0, most);
+    const vec3 under = imageLoad(made, at).rgb + laid;
+    imageStore(made, at, vec4(mix(under, texelFetch(whole, at, 0).rgb, held), 1.0));
+}
