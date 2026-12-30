@@ -5,8 +5,7 @@ Builds Call of Duty: World at War (2008, Xbox 360) for your PS5, on the PS5 itse
 ## Downloads
 On the Releases page:
 - `WorldAtWar-PS5-1.0.zip`: the builder. This is all you need to play.
-- `WorldAtWar-PS5-1.0-source.zip`: our source code.
-- `WorldAtWar-PS5-1.0-third-party-source-1.zip` and `-2.zip`: the source of the open-source parts we didn't change.
+- The zips with `source` in their name hold source code: ours, and that of the open-source parts we didn't change. You don't need them to play.
 
 ## What you need
 - A PS5 that already runs homebrew, and about 9 GB free
